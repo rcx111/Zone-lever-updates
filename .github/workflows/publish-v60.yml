@@ -1,0 +1,59 @@
+name: Publish launcher-compatible Zone Visuals v60
+on:
+  push:
+    branches: [publish-v60]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Update Aura rendering and check launcher limit
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD^)" = "609ab428df3b3acd78c5088599e7bfefd2a7e358"
+          cp MotionVisuals.class "$RUNNER_TEMP/MotionVisuals.class"
+          git checkout --detach 609ab428df3b3acd78c5088599e7bfefd2a7e358
+          python3 - <<'PY'
+          import hashlib,json,zipfile,pathlib
+          meta=json.loads(pathlib.Path('latest.json').read_text())
+          src=pathlib.Path('dist')/meta['file']
+          assert hashlib.sha256(src.read_bytes()).hexdigest()=='600462c053903be2690db1c03ea357fad0d08ad94e25820895f4accd6e433ba1'
+          version='1.0.60+26.2'
+          dst=src.with_name('zone-lever-'+version+'.jar')
+          gui='assets/zone_lever/textures/gui/'
+          import os
+          target='dev/zonelever/MotionVisuals.class'
+          patch=(pathlib.Path(os.environ['RUNNER_TEMP'])/'MotionVisuals.class').read_bytes()
+          assert hashlib.sha256(patch).hexdigest()=='1d7309a19ec14a332acca6843d0db4a6de231eb9f9a1446b103c4663a43c9bcf'
+          with zipfile.ZipFile(src) as a, zipfile.ZipFile(dst,'w') as b:
+              assert target in a.namelist()
+              for info in a.infolist():
+                  
+                  data=patch if info.filename==target else a.read(info)
+                  if info.filename=='fabric.mod.json':
+                      data=data.replace(b'1.0.59+26.2',version.encode())
+                  b.writestr(info,data)
+          with zipfile.ZipFile(dst) as b, zipfile.ZipFile(src) as a:
+              assert b.testzip() is None and dst.stat().st_size<20971520
+              assert set(b.namelist())==set(a.namelist())
+              for name in b.namelist():
+                  if name==target: assert b.read(name)==patch
+                  elif name!='fabric.mod.json': assert a.read(name)==b.read(name)
+              mod=json.loads(b.read('fabric.mod.json'))
+              assert mod['version']==version and mod['id']=='zone_lever' and mod['depends']['minecraft']=='26.2'
+          meta.update(version=version,file=dst.name,sha256=hashlib.sha256(dst.read_bytes()).hexdigest())
+          pathlib.Path('latest.json').write_text(json.dumps(meta)+'\n')
+          PY
+          git add latest.json "dist/zone-lever-1.0.60+26.2.jar"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Publish Zone Visuals v60 with pose-based Aura and softer trails"
+          git push origin HEAD:refs/heads/main
+      - name: Verify public launcher download
+        run: |
+          set -eu
+          file='zone-lever-1.0.60+26.2.jar'
+          curl --retry 4 --retry-all-errors -fsSL "https://raw.githubusercontent.com/rcx111/Zone-lever-updates/main/dist/$file" -o "$RUNNER_TEMP/download.jar"
+          cmp "$RUNNER_TEMP/download.jar" "dist/$file"
