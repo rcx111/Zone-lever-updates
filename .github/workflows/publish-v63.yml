@@ -1,0 +1,53 @@
+name: Publish Zone Visuals v63
+on:
+  push:
+    branches: [publish-v63]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Verify movement trail and Aura patch
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD^)" = "8d79d3200272da5cc0bc415770d80ba028be6159"
+          cp patch63.zip "$RUNNER_TEMP/"
+          git checkout --detach 8d79d3200272da5cc0bc415770d80ba028be6159
+          python3 - <<'PY'
+          import pathlib,os,json,zipfile,hashlib
+          path=pathlib.Path
+          patch=path(os.environ['RUNNER_TEMP'])/'patch63.zip'
+          assert hashlib.sha256(patch.read_bytes()).hexdigest()=='5b36a5c7e5391a0d30ca4498532e9d34f8df552a95a7322dafde30221ccebe50'
+          manifest=path('latest.json')
+          meta=json.loads(manifest.read_text())
+          src=path('dist')/meta['file']
+          assert hashlib.sha256(src.read_bytes()).hexdigest()=='9fabbbf9178480d1f2bbc352795ce902565ce0da16d3be1fa27ee30fe28ce633'
+          version='1.0.63+26.2'
+          dst=src.with_name('zone-lever-'+version+'.jar')
+          with zipfile.ZipFile(patch) as z:
+              changes={k:z.read(k) for k in z.namelist() if k.endswith(('.class','.json'))}
+          assert set(changes)=={'dev/zonelever/MotionVisuals.class','fabric.mod.json'}
+          with zipfile.ZipFile(src) as a,zipfile.ZipFile(dst,'w',compression=zipfile.ZIP_DEFLATED) as b:
+              for info in a.infolist():
+                  if info.filename not in changes: b.writestr(info,a.read(info))
+              for k,v in changes.items(): b.writestr(k,v)
+          with zipfile.ZipFile(dst) as b:
+              assert dst.stat().st_size<20971520 and b.testzip() is None
+              assert json.loads(b.read('fabric.mod.json'))['version']==version
+              assert 'IasTitleMixin' in json.loads(b.read('zone_lever.mixins.json'))['client']
+              assert b'ru.vidtu.ias.IASMinecraft' in b.read('dev/zonelever/mixin/IasTitleMixin.class')
+          meta.update(version=version,file=dst.name,sha256=hashlib.sha256(dst.read_bytes()).hexdigest())
+          manifest.write_text(json.dumps(meta)+'\n')
+          PY
+          git add latest.json "dist/zone-lever-1.0.63+26.2.jar"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Publish v63: remove haze and body overlay"
+          git push origin HEAD:refs/heads/main
+      - name: Verify launcher download
+        run: |
+          file='zone-lever-1.0.63+26.2.jar'
+          curl --retry 4 --retry-all-errors -fsSL "https://raw.githubusercontent.com/rcx111/Zone-lever-updates/main/dist/$file" -o "$RUNNER_TEMP/download.jar"
+          cmp "$RUNNER_TEMP/download.jar" "dist/$file"
