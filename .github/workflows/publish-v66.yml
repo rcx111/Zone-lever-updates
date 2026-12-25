@@ -1,0 +1,73 @@
+name: Verify and release unified flame v66
+on:
+  push:
+    branches: [publish-v66]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Check 360 frames and compile against the release mesh
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD^)" = "d82bbb40363628905622ce662897ea629fc4f31f"
+          src="$PWD/dist/zone-lever-1.0.65+26.2.jar"
+          echo "2827cf975835c52564a5df15eb34ba38641f81f220120b29289092bf0f351f6b  $src" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/build66"
+          cp flame66/*.java "$RUNNER_TEMP/build66/"
+          cd "$RUNNER_TEMP/build66"
+          javac -d tests Vec3.java EffectMesh.java UnifiedFlame.java
+          java -ea -cp tests dev.zonelever.EffectMesh
+          mkdir release
+          javac -d api Vec3.java
+          javac -cp "api:$src" -sourcepath api -d release UnifiedFlame.java
+          cd release
+          jar xf "$src" dev/zonelever/MotionVisuals.class
+          java ../Patch.java
+          javap -p -c dev/zonelever/MotionVisuals.class | grep 'UnifiedFlame.blaze'
+      - name: Package verified files and publish
+        run: |
+          set -eu
+          git checkout --detach d82bbb40363628905622ce662897ea629fc4f31f
+          python3 - <<'PY'
+          import pathlib,os,hashlib,json,zipfile
+          P=pathlib.Path
+          root=P(os.environ['RUNNER_TEMP'])/'build66/release'
+          patch={f.relative_to(root).as_posix():f.read_bytes() for f in root.rglob('*.class')}
+          assert set(patch)=={'dev/zonelever/MotionVisuals.class','dev/zonelever/UnifiedFlame.class'}
+          manifest=P('latest.json')
+          meta=json.loads(manifest.read_text())
+          assert meta['version']=='1.0.65+26.2'
+          src=P('dist')/meta['file']
+          assert hashlib.sha256(src.read_bytes()).hexdigest()==meta['sha256']
+          version='1.0.66+26.2'
+          dst=src.with_name('zone-lever-'+version+'.jar')
+          with zipfile.ZipFile(src) as a,zipfile.ZipFile(dst,'w',compression=zipfile.ZIP_DEFLATED) as b:
+              mod=json.loads(a.read('fabric.mod.json'))
+              mod['version']=version
+              patch['fabric.mod.json']=json.dumps(mod).encode()
+              for info in a.infolist():
+                  if info.filename not in patch:b.writestr(info,a.read(info))
+              for k,v in patch.items():b.writestr(k,v)
+          with zipfile.ZipFile(dst) as b:
+              assert dst.stat().st_size<20971520 and b.testzip() is None
+              assert all(b.read(k)==v for k,v in patch.items())
+          meta.update(version=version,file=dst.name,sha256=hashlib.sha256(dst.read_bytes()).hexdigest())
+          manifest.write_text(json.dumps(meta)+'\n')
+          PY
+          git add latest.json 'dist/zone-lever-1.0.66+26.2.jar'
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish Zone Visuals v66 with a unified flame"
+          git push origin HEAD:refs/heads/main
+      - name: Verify download
+        run: |
+          file='zone-lever-1.0.66+26.2.jar'
+          curl -fsSL --retry 4 --retry-all-errors "https://raw.githubusercontent.com/rcx111/Zone-lever-updates/main/dist/$file" -o "$RUNNER_TEMP/test.jar"
+          cmp "$RUNNER_TEMP/test.jar" "dist/$file"
